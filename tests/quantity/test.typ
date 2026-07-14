@@ -1,4 +1,4 @@
-#import "../../src/quantity.typ": quantity, exact, set-quantity
+#import "../../src/zi.typ": quantity, exact, set-quantity
 
 #set page(width:auto, height: auto, margin:0.5em)
 

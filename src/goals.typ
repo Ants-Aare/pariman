@@ -16,4 +16,3 @@
 - I want to be able to automatically calculate the error depending on the variances I define at the beginning
 - I want to be able to display the error individually and as part of the full value, or hide it
 - I want to show the way the error was calculated
-  

@@ -1,3 +1,55 @@
+#let typst-builtin-sequence = ([A] + [ ] + [B]).func()
+// #let typst-builtin-context = [#context {}].func()
+
+#let is-sequence(it) = {
+  type(it) == content and it.func() == typst-builtin-sequence
+}
+
+#let is-metadata(it) = {
+  type(it) == content and it.func() == metadata
+}
+
+#let get-data(it) = {
+  if (type(it) == array){
+    let trailing = ()
+    let result = ()
+    for value in it {
+      let data = get-data(value)
+      if data.at(1) != none{
+        trailing.push(data.at(1))
+      } else{
+        result.push(data.at(0))
+      }
+    }
+    return (result, trailing)
+  } else if (type(it) == content){
+    if (it.func() == typst-builtin-sequence){
+      if (it.children.first().func() == metadata){
+        return (it.children.first().value, none)
+      }
+    }
+  }
+  return (none, it)
+}
+
+#let info-to-float(value)={
+  let string = value.sign + value.int + value.frac
+  if value.e != none{
+    string += "e" + value.e
+  }
+  float(string)
+}
+#let info-to-error(value)={
+  if value.pm == none{
+    return none
+  }
+  let string = value.pm.at(0) + "." + value.pm.at(1)
+  if value.e != none{
+    string += "e" + value.e
+  }
+  float(string)
+}
+
 #let derivative(
   x, // value to evaluate at
   func: it => it,

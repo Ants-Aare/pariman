@@ -49,7 +49,13 @@
 // Root-sum-square (quadrature) combination of numeric error terms.
 // Each term should already be the full contribution (∂f/∂xi · σxi),
 // not just σxi.
-#let rss(..terms) = calc.sqrt(terms.pos().map(t => t * t).sum())
+#let rss(terms) = {
+  terms = terms.filter(x=> x != none) 
+  if terms == (){
+    return none
+  }
+  return calc.sqrt(terms.map(t => t * t).sum())
+  }
 
 // Builds `sqrt((term1)^2 + (term2)^2 + ...)` as typeset content, given
 // the content for each contribution. Mirrors `rss` but for display.
