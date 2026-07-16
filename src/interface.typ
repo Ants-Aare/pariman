@@ -1,5 +1,5 @@
 #import "quantity.typ" as q: exact
-#import "calculation.typ"
+#import "calc.typ" as calculation
 
 #let _all-quantities = state("_pariman:0.2.1_local_quantities", (:))
 

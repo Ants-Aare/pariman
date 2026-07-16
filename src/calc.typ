@@ -1,14 +1,142 @@
-// #import "quantity.typ": _make-quantity, quantity, set-quantity
-#import "converter.typ" as conv: _get, invert-unit, multiply-unit, operate-unit, power-unit, root-unit, rss, rss-method
-#import "utils.typ"
-#import "model/add.typ":*
+#import "lib/zero/src/zero.typ":*
 
-#let display-method(quantity, ..args)={
-  let (data, trailing) = get-data(quantity)
-  if data.source.op == "add"{
-    display-add(data, ..args)
+// Root-sum-square (quadrature) combination of numeric error terms.
+// Each term should already be the full contribution (∂f/∂xi · σxi),
+// not just σxi.
+#let rss(terms) = {
+  terms = terms.filter(x=> x != none) 
+  if terms == (){
+    return none
+  }
+  return calc.sqrt(terms.map(t => t * t).sum())
+}
+
+#let separate-quantities(quantities) = {
+  let pos-args = ()
+  let datas = ()
+  for candidate in quantities{
+    let metadata = impl.utility.retrieve-metadata(candidate)
+    if metadata != none{
+      datas.push(metadata)
+    }else{
+      pos-args.push(candidate)
+    }
+  }
+  return (datas, pos-args)
+}
+
+#let remove-exponent(sum, error, e) = {
+  if e != none{
+    let multiplier = float("1e" + str(e))
+    sum = sum / multiplier
+    if error != none{
+      error = error / multiplier
+    }
+  }
+  return (sum, error)
+}
+
+// Absolute power-of-ten of the last significant digit of an
+// uncertainty, given its pm pair and its own exponent `e`.
+#let pm-precision(pm, e) = {
+  let e = if e != none { int(e) } else { 0 }
+  let after = pm.at(1)
+
+  if after != "" {
+    // explicit fractional digits are always fully significant
+    return e - after.len()
+  }
+
+  // no fractional part shown: trailing zeros in the integer part
+  // are ambiguous, so strip them to find the true precision.
+  // (If your data format always treats them as significant,
+  // just `return e` here instead of stripping.)
+  let digits = pm.at(0)
+  let trailing = 0
+  while digits.len() > 1 and digits.ends-with("0") {
+    digits = digits.slice(0, digits.len() - 1)
+    trailing += 1
+  }
+  return e + trailing
+}
+
+// Round `num` so its last significant digit sits at absolute
+// power `decimalPlaces` places after the decimal point (negative
+// means rounding to a power of ten >= 1), formatted as a fixed
+// string with exactly that many decimals.
+#let format-fixed(num, decimalPlaces) = {
+  if decimalPlaces >= 0 {
+    let factor = calc.pow(10.0, decimalPlaces)
+    let rounded = calc.round(num * factor) / factor
+    let parts = str(rounded).split(".")
+    let intPart = parts.at(0)
+    if decimalPlaces == 0 {
+      return intPart
+    }
+    let fracPart = if parts.len() > 1 { parts.at(1) } else { "" }
+    while fracPart.len() < decimalPlaces {
+      fracPart += "0"
+    }
+    return intPart + "." + fracPart.slice(0, decimalPlaces)
+  } else {
+    let factor = calc.pow(10.0, -decimalPlaces)
+    let rounded = calc.round(num / factor) * factor
+    return str(int(rounded))
   }
 }
+
+#let add(
+  ..quantities,
+) = {
+  let (datas, pos-args) = separate-quantities(quantities.pos())
+  datas += pos-args.filter(x=> type(x) == int or type(x) == float or type(x) == str).map(x=>impl.utility.create-num-metadata(impl.parsing.parse-numeral(x), x, arguments()).value)
+
+  assert(datas.all(x => x.at("unit", default:none) == datas.first().at("unit", default:none)),message: "All parameters must have the same unit.",)
+  
+  let sum = datas.map(x=>impl.utility.info-to-float(x.info)).sum()
+  let error = rss(datas.map(x => impl.utility.info-to-uncertainty(x.info)))
+  let eNum = calc.max(..datas.map(x=> if x.info.e != none{int(x.info.e)} else{0}))
+  let e = if eNum == 0 {none} else {eNum}
+  (sum, error) = remove-exponent(sum, error, e)
+
+  let value
+  if error != none {
+    let precisions = datas
+      .filter(x => impl.utility.info-to-uncertainty(x.info) != none)
+      .map(x => pm-precision(x.info.pm, x.info.at("e", default: none)))
+    let finalPrecision = calc.max(..precisions)
+    let decimalPlaces = eNum - finalPrecision
+
+    value = format-fixed(sum, decimalPlaces) + "+-" + format-fixed(error, decimalPlaces)
+  } else {
+    value = str(sum)
+  }
+
+  if e != none {
+    value += "e" + str(e)
+  }
+
+  let args = arguments(quantities.named())
+  let result = zi.units.qty(value, datas.first().unit, ..args)
+
+  let metadata-value = result.children.first().value + (
+    source:(
+      op:"add",
+      data:datas,
+    ),
+  )
+  result = (metadata(metadata-value),) + result.children.slice(1, result.children.len())
+
+  return result.join()
+}
+
+
+
+
+
+
+
+
 
 // #let neg(
 //   q,
