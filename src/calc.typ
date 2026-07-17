@@ -1,134 +1,204 @@
 #import "lib/zero/src/zero.typ":*
+#import "converter.typ":*
+#import "calc-impl.typ"
 
-// Root-sum-square (quadrature) combination of numeric error terms.
-// Each term should already be the full contribution (∂f/∂xi · σxi),
-// not just σxi.
-#let rss(terms) = {
-  terms = terms.filter(x=> x != none) 
-  if terms == (){
-    return none
-  }
-  return calc.sqrt(terms.map(t => t * t).sum())
-}
+#let num-metadata(info, raw, args) = (
+  float: if type(raw) != float and type(raw) != int {impl.utility.info-to-float(info)} else{raw},
+  uncertainty: impl.utility.info-to-uncertainty(info),
+  info:info,
+  args:args
+)
 
-#let separate-quantities(quantities) = {
-  let pos-args = ()
+#let create-result-metadata(value, uncertainty, info, unit, source, args) = [#metadata((
+  value: value,
+  uncertainty: uncertainty,
+  info:info,
+  unit:unit,
+  source:source,
+  args:args,
+))<calc-result>]
+
+
+#let normalise-quantities(quantities, apply-unit:false) = {
   let datas = ()
+  let unit
   for candidate in quantities{
     let metadata = impl.utility.retrieve-metadata(candidate)
     if metadata != none{
       datas.push(metadata)
+      unit = metadata.at("unit", default:none)
     }else{
-      pos-args.push(candidate)
+      let t = type(candidate)
+      if t == dictionary{
+        datas.push(candidate)
+      } else if (t == int or t == float or t == str or t == content) {
+        let data = num-metadata(impl.parsing.parse-numeral(candidate), candidate, arguments())
+        if apply-unit and unit != none{
+          data += (unit:unit)
+        }
+        datas.push(data)
+      }
     }
   }
-  return (datas, pos-args)
+  return (datas)
 }
 
-#let remove-exponent(sum, error, e) = {
-  if e != none{
-    let multiplier = float("1e" + str(e))
-    sum = sum / multiplier
-    if error != none{
-      error = error / multiplier
-    }
+
+
+#let display(value, error, info, unit, source, args) = {
+  let d = if unit == none{
+    num(info, ..args)
+  } else{
+    zi.units.qty(info, unit, ..args)
   }
-  return (sum, error)
+  ((create-result-metadata(value, error, info, unit, source, args),) + d.children.slice(1)).join()
 }
 
-// Absolute power-of-ten of the last significant digit of an
-// uncertainty, given its pm pair and its own exponent `e`.
-#let pm-precision(pm, e) = {
-  let e = if e != none { int(e) } else { 0 }
-  let after = pm.at(1)
 
-  if after != "" {
-    // explicit fractional digits are always fully significant
-    return e - after.len()
-  }
+// planned for now:
+// add +
+// sub +
+// mul +
+// div
+// abs +
+// pow
+// exp
+// sqrt
+// root
+// sin/cos/tan
+// log
+// ln
 
-  // no fractional part shown: trailing zeros in the integer part
-  // are ambiguous, so strip them to find the true precision.
-  // (If your data format always treats them as significant,
-  // just `return e` here instead of stripping.)
-  let digits = pm.at(0)
-  let trailing = 0
-  while digits.len() > 1 and digits.ends-with("0") {
-    digits = digits.slice(0, digits.len() - 1)
-    trailing += 1
-  }
-  return e + trailing
+#let add(..terms) = {
+  let datas = normalise-quantities(terms.pos(), apply-unit:true)
+  let unit = datas.first().at("unit", default:none)
+  assert(datas.all(x => x.at("unit", default:none) == unit),message: "All parameters must have the same unit.")
+  let result = calc-impl.add(datas, unit)
+  let args = arguments(..(terms.named() + datas.first().args.named()))
+  return display(..result, args)
 }
 
-// Round `num` so its last significant digit sits at absolute
-// power `decimalPlaces` places after the decimal point (negative
-// means rounding to a power of ten >= 1), formatted as a fixed
-// string with exactly that many decimals.
-#let format-fixed(num, decimalPlaces) = {
-  if decimalPlaces >= 0 {
-    let factor = calc.pow(10.0, decimalPlaces)
-    let rounded = calc.round(num * factor) / factor
-    let parts = str(rounded).split(".")
-    let intPart = parts.at(0)
-    if decimalPlaces == 0 {
-      return intPart
+#let sub(a, ..terms) = {
+  let datas = normalise-quantities(terms.pos())
+  let unit = datas.first().at("unit", default:none)
+  assert(datas.all(x => x.at("unit", default:none) == unit),message: "All parameters must have the same unit.")
+
+  let result = calc-impl.add(normalise-quantities((a,)) + datas.map(x=> {
+    x.float = - x.float
+    x.info.sign = if x.float >= 0{"+"} else{"-"}
+    x
+  }), unit)
+  let args = arguments(..(terms.named() + datas.first().args.named()))
+  return display(..result, args)
+}
+
+#let abs(a, ..args) = {
+  let data = normalise-quantities((a,)).at(0)
+  data.float = calc.abs(data.float)
+  data.info.sign = "+"
+  display(data.float, data.uncertainty, data.info, data.at("unit", default:none), source:(op:"abs", data:data), ..args)
+}
+
+#let mul(..terms) = {
+  let datas = normalise-quantities(terms.pos())
+  let unit = multiply-unit(datas.map(x => x.at("unit", default: none)))
+
+  let product = datas.map(x => x.float).fold(1.0, (acc, x) => acc * x)
+  let relative-error-terms = datas.map(x => {
+    if x.uncertainty != none and x.float != 0 {
+      x.uncertainty / x.float
     }
-    let fracPart = if parts.len() > 1 { parts.at(1) } else { "" }
-    while fracPart.len() < decimalPlaces {
-      fracPart += "0"
-    }
-    return intPart + "." + fracPart.slice(0, decimalPlaces)
+  })
+  let error = if relative-error-terms.any(x => x != none) {
+    calc.abs(product) * rss(relative-error-terms)
+  }
+
+  let (sig-figs, error-sig-figs) = if error != none {
+    let error-sig-figs = calc.max(1, get-error-sig-figs-mult(datas))
+    let error-places = calc.floor(calc.log(calc.abs(error), base: 10))
+    let decimal-place = error-places - error-sig-figs + 1
+    let product-places = calc.floor(calc.log(calc.abs(product), base: 10))
+    (calc.max(1, product-places - decimal-place + 1), error-sig-figs)
   } else {
-    let factor = calc.pow(10.0, -decimalPlaces)
-    let rounded = calc.round(num / factor) * factor
-    return str(int(rounded))
+    (calc.max(1, get-sig-figs-mult(datas)), none)
   }
-}
 
-#let add(
-  ..quantities,
-) = {
-  let (datas, pos-args) = separate-quantities(quantities.pos())
-  datas += pos-args.filter(x=> type(x) == int or type(x) == float or type(x) == str).map(x=>impl.utility.create-num-metadata(impl.parsing.parse-numeral(x), x, arguments()).value)
+  let (sign, integer, fractional, e) = round-to-sig-figs(product, sig-figs)
 
-  assert(datas.all(x => x.at("unit", default:none) == datas.first().at("unit", default:none)),message: "All parameters must have the same unit.",)
-  
-  let sum = datas.map(x=>impl.utility.info-to-float(x.info)).sum()
-  let error = rss(datas.map(x => impl.utility.info-to-uncertainty(x.info)))
-  let eNum = calc.max(..datas.map(x=> if x.info.e != none{int(x.info.e)} else{0}))
-  let e = if eNum == 0 {none} else {eNum}
-  (sum, error) = remove-exponent(sum, error, e)
-
-  let value
+  let plus-minus
   if error != none {
-    let precisions = datas
-      .filter(x => impl.utility.info-to-uncertainty(x.info) != none)
-      .map(x => pm-precision(x.info.pm, x.info.at("e", default: none)))
-    let finalPrecision = calc.max(..precisions)
-    let decimalPlaces = eNum - finalPrecision
-
-    value = format-fixed(sum, decimalPlaces) + "+-" + format-fixed(error, decimalPlaces)
-  } else {
-    value = str(sum)
+    let rounded-error = round-to-sig-figs(error, error-sig-figs)
+    if rounded-error.e == e {
+      // plus-minus = (rounded-error.integer, rounded-error.fractional)
+      plus-minus = impl.utility.shift-decimal-left(rounded-error.integer, rounded-error.fractional, digits: if rounded-error.e != none { int(rounded-error.e) } else { 0 } - (if e != none { int(e) } else { 0 }))
+    } else {
+      plus-minus = impl.utility.shift-decimal-left(rounded-error.integer, rounded-error.fractional, digits: if rounded-error.e != none { int(rounded-error.e) } else { 0 } - (if e != none { int(e) } else { 0 }))
+    }
   }
-
-  if e != none {
-    value += "e" + str(e)
-  }
-
-  let args = arguments(quantities.named())
-  let result = zi.units.qty(value, datas.first().unit, ..args)
-
-  let metadata-value = result.children.first().value + (
-    source:(
-      op:"add",
-      data:datas,
-    ),
+  
+  let info = (
+    int: integer,
+    frac: fractional,
+    sign: sign,
+    pm: plus-minus,
+    e: e,
   )
-  result = (metadata(metadata-value),) + result.children.slice(1, result.children.len())
 
-  return result.join()
+  let args = arguments(..(terms.named() + datas.first().args.named()))
+
+  return display(product, error, info, unit, (op: "mul", data: datas), args)
 }
+
+// #let add(
+//   ..quantities,
+// ) = {
+//   let datas = normalise-quantities(quantities.pos())
+
+//   assert(datas.all(x => x.at("unit", default:none) == datas.first().at("unit", default:none)),message: "All parameters must have the same unit.",)
+  
+//   // let sum = datas.map(x=>x.float).sum()
+//   // let error = rss(datas.map(x => x.uncertainty))
+//   // let e = if eNum == 0 {none} else {eNum}
+//   // (sum, error) = remove-exponent(sum, error, e)
+//   // let eNum = calc.max(..datas.map(x=> if x.info.e != none{int(x.info.e)} else{0}))
+
+//   // let value
+//   // if error != none {
+//   //   let precisions = datas
+//   //     .filter(x => impl.utility.info-to-uncertainty(x.info) != none)
+//   //     .map(x => pm-precision(x.info.pm, x.info.at("e", default: none)))
+//   //   let finalPrecision = calc.max(..precisions)
+//   //   let decimalPlaces = eNum - finalPrecision
+
+//   //   value = format-fixed(sum, decimalPlaces) + "+-" + format-fixed(error, decimalPlaces)
+//   // } else {
+//   //   value = str(sum)
+//   // }
+
+//   // if e != none {
+//   //   value += "e" + str(e)
+//   // }
+
+//   // let args = arguments(quantities.named())
+//   // let result = if datas.first().at("unit", default:none) == none{
+//   //   num(value, ..args)
+//   // } else{
+//   //   zi.units.qty(value, datas.first().unit, ..args)
+//   // }
+
+//   // let metadata-value = result.children.first().value + (
+//   //   source:(
+//   //     op:"add",
+//   //     data:datas,
+//   //   ),
+//   // )
+//   // 
+  
+//   let metadata-value = create-metadata()
+//   result = (metadata(metadata-value),) + result.children.slice(1, result.children.len())
+
+//   return result.join()
+// }
 
 
 

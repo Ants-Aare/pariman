@@ -1,9 +1,3 @@
-#let replace-metadata(sequence)={
-  // metadata = sequence.children.first().value
-
-  
-}
-
 #let derivative(
   x, // value to evaluate at
   func: it => it,
