@@ -1,3 +1,7 @@
+// calc-impl.typ
+#import "lib/zero/src/zero.typ":*
+#import "units.typ":*
+
 #let rss(terms) = {
   terms = terms.filter(x=> x != none) 
   if terms == (){
@@ -93,23 +97,18 @@
   }
 
   return (
-    int: integer,
-    frac: fractional,
-    sign: sign,
-    pm: plus-minus,
-    e: if max-exponent != 0 {str(max-exponent)},
+    sum, 
+    error,
+    (
+      int: integer,
+      frac: fractional,
+      sign: sign,
+      pm: plus-minus,
+      e: if max-exponent != 0 {str(max-exponent)},
+    ),
+    unit,
+    (op:"add", data:terms,)
   )
-}
-
-#let sub(a, ..terms) = {
-  let datas = normalise-quantities(terms.pos())
-  let unit = datas.first().at("unit", default:none)
-  assert(datas.all(x => x.at("unit", default:none) == unit),message: "All parameters must have the same unit.")
-  add(a, ..datas.map(x=> {
-    x.float = - x.float
-    x.info.sign = if x.float >= 0{"+"} else{"-"}
-    x
-  }), ..arguments(..terms.named()))
 }
 
 #let abs(a, ..args) = {
@@ -119,12 +118,11 @@
   display(data.float, data.uncertainty, data.info, data.at("unit", default:none), source:(op:"abs", data:data), ..args)
 }
 
-#let mul(..terms) = {
-  let datas = normalise-quantities(terms.pos())
-  let unit = multiply-unit(datas.map(x => x.at("unit", default: none)))
+#let mul(terms) = {
+  let unit = multiply-unit(terms.map(x => x.at("unit", default: none)))
 
-  let product = datas.map(x => x.float).fold(1.0, (acc, x) => acc * x)
-  let relative-error-terms = datas.map(x => {
+  let product = terms.map(x => x.float).fold(1.0, (acc, x) => acc * x)
+  let relative-error-terms = terms.map(x => {
     if x.uncertainty != none and x.float != 0 {
       x.uncertainty / x.float
     }
@@ -134,13 +132,13 @@
   }
 
   let (sig-figs, error-sig-figs) = if error != none {
-    let error-sig-figs = calc.max(1, get-error-sig-figs-mult(datas))
+    let error-sig-figs = calc.max(1, get-error-sig-figs-mult(terms))
     let error-places = calc.floor(calc.log(calc.abs(error), base: 10))
     let decimal-place = error-places - error-sig-figs + 1
     let product-places = calc.floor(calc.log(calc.abs(product), base: 10))
     (calc.max(1, product-places - decimal-place + 1), error-sig-figs)
   } else {
-    (calc.max(1, get-sig-figs-mult(datas)), none)
+    (calc.max(1, get-sig-figs-mult(terms)), none)
   }
 
   let (sign, integer, fractional, e) = round-to-sig-figs(product, sig-figs)
@@ -155,16 +153,19 @@
       plus-minus = impl.utility.shift-decimal-left(rounded-error.integer, rounded-error.fractional, digits: if rounded-error.e != none { int(rounded-error.e) } else { 0 } - (if e != none { int(e) } else { 0 }))
     }
   }
-  
-  let info = (
-    int: integer,
-    frac: fractional,
-    sign: sign,
-    pm: plus-minus,
-    e: e,
+
+  return (
+    product, 
+    error,
+    (
+      int: integer,
+      frac: fractional,
+      sign: sign,
+      pm: plus-minus,
+      e: e,
+    ),
+    unit,
+    (op:"mul", data:terms,)
   )
-
-  let args = arguments(..(terms.named() + datas.first().args.named()))
-
-  return display(product, error, info, unit, (op: "mul", data: datas), args)
 }
+
